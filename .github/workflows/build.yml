@@ -1,0 +1,73 @@
+name: Build Deep Sea Glass 120Hz Live Wallpaper
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate Android SDK Tools
+        id: sdk
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -n 1)
+          PL=$(ls -d "$SDK"/platforms/android-* | sort -V | tail -n 1)
+          echo "bt=$BT" >> "$GITHUB_OUTPUT"
+          echo "pl=$PL" >> "$GITHUB_OUTPUT"
+
+      - name: Build & Sign DeepSeaGlass120Hz.apk
+        run: |
+          BT="${{ steps.sdk.outputs.bt }}"
+          PL="${{ steps.sdk.outputs.pl }}"
+          mkdir -p build/classes build/dex
+
+          # 1. Compile resources & generate R.java
+          "$BT/aapt2" compile --dir res -o build/compiled.zip
+          "$BT/aapt2" link \
+            -I "$PL/android.jar" \
+            --manifest AndroidManifest.xml \
+            --java build/gen \
+            -o build/base.apk \
+            build/compiled.zip
+
+          # 2. Compile Java sources
+          find src build/gen -name '*.java' > build/sources.txt
+          javac --release 11 -cp "$PL/android.jar" -d build/classes @build/sources.txt
+
+          # 3. DEX bytecode
+          "$BT/d8" --lib "$PL/android.jar" --min-api 29 --output build/dex $(find build/classes -name '*.class')
+
+          # 4. Pack classes.dex into APK
+          cp build/base.apk build/unsigned.apk
+          (cd build/dex && zip -u ../unsigned.apk classes.dex)
+
+          # 5. Align & sign
+          "$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
+          keytool -genkeypair -v \
+            -keystore build/wp.jks -alias feka \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass fekadeepsea -keypass fekadeepsea \
+            -dname "CN=feka, O=fekaLab, C=ID"
+
+          "$BT/apksigner" sign \
+            --ks build/wp.jks \
+            --ks-pass pass:fekadeepsea \
+            --key-pass pass:fekadeepsea \
+            --ks-key-alias feka \
+            --out build/DeepSeaGlass120Hz.apk \
+            build/aligned.apk
+
+          "$BT/apksigner" verify build/DeepSeaGlass120Hz.apk
+          ls -lh build/DeepSeaGlass120Hz.apk
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: feka-deepsea-wallpaper
+          path: build/DeepSeaGlass120Hz.apk
